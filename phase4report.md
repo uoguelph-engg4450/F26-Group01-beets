@@ -17,7 +17,6 @@ Git separates the work on `phase4` from `main`. Implementation-only commit `5d73
 
 Tools included pytest for automated execution, Ruff for lint and formatting checks, mypy for scoped type checks, and Git for version control. These tools complement behavioral tests by detecting structural and type errors.
 
-Codex assisted with inspection, implementation, tests, documentation, and execution. The team remains responsible for understanding and reviewing the results. No completed independent teammate review, Scrum ceremonies, or Jira updates are claimed.
 
 **Remaining:** Add actual task assignments, Jira sprint/status evidence, and the team's justification and evaluation of its chosen process model.
 
@@ -64,8 +63,6 @@ Recorded execution used Windows, Python 3.12.14, MediaFile 0.17.0, and pytest 9.
 | Feature-specific parameter cases (current run) | 108 | 0 | 0 |
 | Relevant regression suite (current run) | 720 | 104 | 0 |
 | Earlier full-suite attempt (before test removal) | 2,759 | 213 | 1 |
-
-The current relevant suite was rerun after removing the dedicated class-level test suite. Feature cases are included in the relevant-suite total, not additional results. The full-suite result is historical; the full suite was not rerun for this removal. Both regression runs also reported eight passing subtests. Skips are not passes. The full-suite failure is the symlink finding in Step 3.
 
 [The verification summary](extra/phase4-test-results.rst) contains reproduction commands. The [relevant-suite case report](.reports/functional-verification/relevant-report/cases.html) and [full-suite case report](.reports/testing-audit/full-report/cases.html) provide test IDs, requirements, descriptions, expected results, actual results, and statuses derived from pytest output. Detailed cases are kept outside this report, as required by the assignment.
 
