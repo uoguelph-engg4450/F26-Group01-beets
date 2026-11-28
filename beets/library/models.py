@@ -28,6 +28,7 @@ from beets.util.deprecation import maybe_replace_legacy_field
 from beets.util.pathformats import PF_KEY_DEFAULT
 
 from .exceptions import FileOperationError, ReadError, WriteError
+from .field_filter import FieldFilter
 from .fields import TYPE_BY_FIELD
 from .queries import parse_query_string
 
@@ -952,6 +953,8 @@ class Item(LibModel):
         path: bytes | None = None,
         tags: Mapping[str, Any] | None = None,
         id3v23: bool | None = None,
+        *,
+        fields: Iterable[str] | None = None,
     ) -> None:
         """Write the item's metadata to a media file.
 
@@ -968,7 +971,18 @@ class Item(LibModel):
         set to something other than `None`.
 
         Can raise either a `ReadError` or a `WriteError`.
+        Invalid `fields` raise `ValueError`. When supplied, only these
+        writable fields are saved, including tags modified by plugins.
+        An empty selection does nothing. If shared tag storage would change
+        an unselected field, raise `WriteError` before saving the file.
         """
+        if fields is not None:
+            fields = FieldFilter(
+                self._media_fields & set(MediaFile.fields())
+            ).resolve(fields)
+            if not fields:
+                return
+
         if path is None:
             path = self.path
         else:
@@ -986,14 +1000,42 @@ class Item(LibModel):
             item_tags.update(tags)
         plugins.send("write", item=self, path=path, tags=item_tags)
 
+        if fields is not None:
+            item_tags = {k: v for k, v in item_tags.items() if k in fields}
+            if not item_tags:
+                return
+
         # Open the file.
         try:
             mediafile = MediaFile(syspath(path), id3v23=id3v23)
         except UnreadableFileError as exc:
             raise ReadError(path, exc)
 
+        # Some fields share storage (for example albumtype and albumtypes). Refuse
+        # a restricted write if a setter would change an unselected field.
+        protected = {}
+        if fields is not None:
+            protected = {
+                name: getattr(mediafile, name)
+                for name in self._media_fields & set(MediaFile.fields())
+                if name not in fields
+            }
+
         # Write the tags to the file.
         mediafile.update(item_tags)
+        changed_protected = sorted(
+            name
+            for name, value in protected.items()
+            if getattr(mediafile, name) != value
+        )
+        if changed_protected:
+            raise WriteError(
+                path,
+                ValueError(
+                    "selected fields share tag storage with unselected fields: "
+                    + ", ".join(changed_protected)
+                ),
+            )
         try:
             mediafile.save()
         except UnreadableFileError as exc:
@@ -1009,21 +1051,32 @@ class Item(LibModel):
         path: bytes | None = None,
         tags: Mapping[str, Any] | None = None,
         id3v23: bool | None = None,
+        *,
+        fields: Iterable[str] | None = None,
     ) -> bool:
         """Call `write()` but catch and log `FileOperationError`
         exceptions.
 
         Return `False` an exception was caught and `True` otherwise.
+        `fields` has the same meaning as in `write()`.
         """
         try:
-            self.write(path=path, tags=tags, id3v23=id3v23)
+            if fields is None:
+                self.write(path=path, tags=tags, id3v23=id3v23)
+            else:
+                self.write(path=path, tags=tags, id3v23=id3v23, fields=fields)
             return True
         except FileOperationError as exc:
             log.error("{}", exc)
             return False
 
     def try_sync(
-        self, write: bool, move: bool, with_album: bool = True
+        self,
+        write: bool,
+        move: bool,
+        with_album: bool = True,
+        *,
+        fields: Iterable[str] | None = None,
     ) -> None:
         """Synchronize the item with the database and, possibly, update its
         tags on disk and its path (by moving the file).
@@ -1035,9 +1088,15 @@ class Item(LibModel):
 
         Similar to calling :meth:`write`, :meth:`move`, and :meth:`store`
         (conditionally).
+
+        `fields` restricts file metadata writing only, not database storage
+        or moving. It has the same meaning as in `write()`.
         """
         if write:
-            self.try_write()
+            if fields is None:
+                self.try_write()
+            else:
+                self.try_write(fields=fields)
         if move:
             # Check whether this file is inside the library directory.
             if self._db and self._db.directory in util.ancestry(self.path):

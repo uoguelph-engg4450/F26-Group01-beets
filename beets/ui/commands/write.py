@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Protocol
 
+from mediafile import MediaFile
+
 from beets import library, logging, ui
 from beets.exceptions import UserError
+from beets.library.field_filter import FieldFilter
 from beets.util import syspath
 
 if TYPE_CHECKING:
@@ -20,21 +23,41 @@ log = logging.getLogger("beets")
 
 
 class WriteCLIOpts(Protocol):
+    fields: list[str] | None
+    exclude_fields: list[str] | None
     force: bool
     pretend: bool
 
 
 def write_items(
-    lib: Library, query: Sequence[str], pretend: bool, force: bool
+    lib: Library,
+    query: Sequence[str],
+    pretend: bool,
+    force: bool,
+    fields: Sequence[str] | None = None,
+    exclude_fields: Sequence[str] | None = None,
 ) -> None:
     """Write tag information from the database to the respective files
     in the filesystem.
     """
+    writable = library.Item._media_fields & set(MediaFile.fields())
+    try:
+        selected = FieldFilter(writable).resolve(fields, exclude_fields)
+    except ValueError as exc:
+        raise UserError(str(exc)) from exc
+
     items = lib.items(query)
 
     if not items:
         raise UserError("No matching items to write.")
 
+    if selected == frozenset():
+        log.info("No fields selected; nothing to write.")
+        return
+
+    preview_fields = (
+        library.Item._media_tag_fields if selected is None else selected
+    )
     for item in items:
         # Item deleted?
         if not os.path.exists(syspath(item.path)):
@@ -49,17 +72,20 @@ def write_items(
             continue
 
         # Check for and display changes.
-        changed = ui.show_model_changes(
-            item, clean_item, library.Item._media_tag_fields, force
-        )
+        changed = ui.show_model_changes(item, clean_item, preview_fields, force)
         if (changed or force) and not pretend:
             # We use `try_sync` here to keep the mtime up to date in the
             # database.
-            item.try_sync(True, False)
+            if selected is None:
+                item.try_sync(True, False)
+            else:
+                item.try_sync(True, False, fields=selected)
 
 
 def write_func(lib: Library, opts: WriteCLIOpts, args: list[str]) -> None:
-    write_items(lib, args, opts.pretend, opts.force)
+    write_items(
+        lib, args, opts.pretend, opts.force, opts.fields, opts.exclude_fields
+    )
 
 
 write_cmd = ui.Subcommand("write", help="write tag information to files")
@@ -76,5 +102,21 @@ write_cmd.parser.add_option(
     action="store_true",
     default=False,
     help="write tags even if the existing tags match the database",
+)
+write_cmd.parser.add_option(
+    "-F",
+    "--field",
+    action="append",
+    dest="fields",
+    default=None,
+    help="metadata field to write (repeat for multiple fields)",
+)
+write_cmd.parser.add_option(
+    "-e",
+    "--exclude-field",
+    action="append",
+    dest="exclude_fields",
+    default=None,
+    help="metadata field to preserve (repeat for multiple fields)",
 )
 write_cmd.func = write_func
