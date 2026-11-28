@@ -1263,6 +1263,147 @@ class TestUnicodePath(PytestItemHelper):
 
 
 class TestWrite(TestHelper):
+    @pytest.mark.parametrize("extension", ["mp3", "flac", "m4a"])
+    def test_selective_alias_conflict_preserves_file(self, extension):
+        item = self.add_item_fixture(
+            format=extension, albumtypes=["album", "live"]
+        )
+        item.write()
+        before = item.filepath.read_bytes()
+        item.albumtype = "single"
+        with pytest.raises(beets.library.WriteError, match="share tag storage"):
+            item.write(fields=["albumtype"])
+        assert item.filepath.read_bytes() == before
+
+    def test_selecting_both_aliases_allows_write(self):
+        item = self.add_item_fixture(albumtypes=["album", "live"])
+        item.write()
+        item.albumtype = "single"
+        item.albumtypes = ["single", "live"]
+        item.write(fields=["albumtype", "albumtypes"])
+        assert MediaFile(item.filepath).albumtypes == ["single", "live"]
+
+    def test_clearing_month_cannot_remove_unselected_day(self):
+        item = self.add_item_fixture(year=2000, month=4, day=5)
+        item.write()
+        before = item.filepath.read_bytes()
+        item.month = 0
+        with pytest.raises(beets.library.WriteError, match="day"):
+            item.write(fields=["month"])
+        assert item.filepath.read_bytes() == before
+
+    @pytest.mark.parametrize("extension", ["mp3", "flac", "m4a"])
+    @pytest.mark.parametrize(
+        "field,other,value,old_other,new_other",
+        [
+            ("year", "month", 2026, 4, 9),
+            ("month", "year", 7, 2000, 2026),
+            ("track", "tracktotal", 2, 12, 99),
+            ("tracktotal", "track", 15, 1, 9),
+            ("disc", "disctotal", 2, 3, 9),
+        ],
+    )
+    def test_selective_write_preserves_shared_storage(
+        self, extension, field, other, value, old_other, new_other
+    ):
+        item = self.add_item_fixture(format=extension)
+        item.update({"year": 2000, "month": 4, "day": 5, "track": 1, "disc": 1})
+        item[other] = old_other
+        item.write()
+        item[field] = value
+        item[other] = new_other
+        item.write(fields=[field])
+        disk = MediaFile(item.filepath)
+        assert getattr(disk, field) == value
+        assert getattr(disk, other) == old_other
+        assert disk.day == 5
+
+    @pytest.mark.parametrize("method", ["write", "try_write"])
+    def test_empty_selection_has_no_side_effects(self, method):
+        item = self.add_item_fixture()
+        before = item.filepath.read_bytes()
+        mtime = item.mtime
+        with (
+            patch("beets.library.models.MediaFile") as media,
+            patch("beets.library.models.plugins.send") as send,
+        ):
+            getattr(item, method)(fields=[])
+        media.assert_not_called()
+        send.assert_not_called()
+        assert item.filepath.read_bytes() == before
+        assert item.mtime == mtime
+
+    def test_invalid_selection_before_events(self):
+        item = self.add_item_fixture()
+        with patch("beets.library.models.plugins.send") as send:
+            with pytest.raises(ValueError, match="bitrate"):
+                item.write(fields=["bitrate"])
+        send.assert_not_called()
+
+    def test_extra_tags_obey_selection(self):
+        item = self.add_item_fixture(title="keep", year=2000)
+        item.write()
+        item.write(tags={"title": "replace", "year": 2026}, fields=["year"])
+        disk = MediaFile(item.filepath)
+        assert disk.title == "keep"
+        assert disk.year == 2026
+
+    def test_listener_receives_full_payload_but_cannot_expand_selection(self):
+        item = self.add_item_fixture(title="keep", year=2000)
+        item.write()
+
+        def listener(event, **kwargs):
+            if event == "write":
+                assert kwargs["tags"]["title"] == "keep"
+                kwargs["tags"].update(title="replace", year=2026)
+
+        with patch(
+            "beets.library.models.plugins.send", side_effect=listener
+        ) as send:
+            item.write(fields=["year"])
+        assert [call.args[0] for call in send.call_args_list] == [
+            "write",
+            "after_write",
+        ]
+        disk = MediaFile(item.filepath)
+        assert disk.title == "keep"
+        assert disk.year == 2026
+
+    def test_listener_removing_selected_tags_skips_save(self):
+        item = self.add_item_fixture()
+
+        def listener(event, **kwargs):
+            if event == "write":
+                kwargs["tags"].pop("year")
+
+        with (
+            patch("beets.library.models.plugins.send", side_effect=listener),
+            patch("beets.library.models.MediaFile.save") as save,
+        ):
+            item.write(fields=["year"])
+        save.assert_not_called()
+
+    def test_selective_custom_path(self):
+        item = self.add_item_fixture(title="keep", year=2000)
+        item.write()
+        custom_path = self.temp_path / "selective.mp3"
+        shutil.copy(item.filepath, custom_path)
+        item.year = 2026
+        item.title = "replace"
+        item.write(bytes(custom_path), fields=["year"])
+        assert MediaFile(custom_path).year == 2026
+        assert MediaFile(custom_path).title == "keep"
+        assert MediaFile(item.filepath).year == 2000
+
+    def test_selective_try_write_reports_failure(self):
+        item = self.add_item_fixture()
+        with patch.object(
+            type(item),
+            "write",
+            side_effect=beets.library.WriteError(item.path, "failure"),
+        ):
+            assert item.try_write(fields=["year"]) is False
+
     def test_write_nonexistant(self):
         item = self.create_item()
         item.path = b"/path/does/not/exist"

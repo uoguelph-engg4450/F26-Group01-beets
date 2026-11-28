@@ -11,6 +11,63 @@ class ZeroPluginTest(IOMixin, PluginTestCase):
     plugin = "zero"
     preload_plugin = False
 
+    def test_cli_exclusion_survives_zero_listener(self):
+        """CLI exclusion survives zero clearing comments in the write payload."""
+        item = self.add_item_fixture(year=2000, comments="keep")
+        item.write()
+        item.year = 2026
+        item.comments = "replace"
+        item.store()
+        with self.configure_plugin({"fields": ["comments"]}):
+            self.run_command("write", "--exclude-field", "comments")
+        disk = MediaFile(item.filepath)
+        assert disk.year == 2026
+        assert disk.comments == "keep"
+
+    def test_preview_does_not_run_zero_database_updates(self):
+        """Preview with zero enabled preserves file bytes and library values."""
+        item = self.add_item_fixture(year=2000, comments="keep")
+        item.write()
+        item.year = 2026
+        item.store()
+        before = item.filepath.read_bytes()
+        state = dict(self.lib.get_item(item.id))
+        with self.configure_plugin(
+            {"fields": ["comments"], "update_database": True}
+        ):
+            self.run_command("write", "--pretend", "--field", "year")
+        assert item.filepath.read_bytes() == before
+        assert dict(self.lib.get_item(item.id)) == state
+
+    def test_selective_write_protects_excluded_fields(self):
+        item = self.add_item_fixture(comments="keep", title="Title", year=2000)
+        item.write()
+        item.year = 2026
+        with self.configure_plugin({"fields": ["comments", "title"]}):
+            item.write(fields=["year", "title"])
+        disk = MediaFile(item.filepath)
+        assert disk.year == 2026
+        assert disk.title is None
+        assert disk.comments == "keep"
+
+    def test_selective_write_filters_plugin_added_tag(self):
+        path = self.create_mediafile_fixture(images=["jpg"])
+        item = Item.from_path(path)
+        before = [image.data for image in MediaFile(path).images]
+        with self.configure_plugin({"fields": ["images"]}):
+            item.write(fields=["year"])
+        assert [image.data for image in MediaFile(path).images] == before
+
+    def test_database_update_remains_independent_of_file_selection(self):
+        item = self.add_item_fixture(comments="keep", year=2000)
+        item.write()
+        with self.configure_plugin(
+            {"fields": ["comments"], "update_database": True}
+        ):
+            item.try_sync(True, False, fields=["year"])
+        assert MediaFile(item.filepath).comments == "keep"
+        assert self.lib.get_item(item.id).comments == ""
+
     def test_no_patterns(self):
         item = self.add_item_fixture(
             comments="test comment", title="Title", month=1, year=2000

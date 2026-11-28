@@ -27,6 +27,25 @@ list_field_extension = mediafile.ListMediaField(
 
 
 class ExtendedFieldTestMixin(BeetsTestCase):
+    def test_selective_write_extended_tag_from_item(self):
+        plugin = BeetsPlugin()
+        plugin.add_media_field("customtag", field_extension)
+        try:
+            mf = self._mediafile_fixture("empty")
+            mf.title = "keep"
+            mf.customtag = "old"
+            mf.save()
+            item = Item.from_path(mf.path)
+            item.title = "replace"
+            item["customtag"] = "new"
+            item.write(fields=["customtag"])
+            disk = mediafile.MediaFile(mf.path)
+            assert disk.customtag == "new"
+            assert disk.title == "keep"
+        finally:
+            delattr(mediafile.MediaFile, "customtag")
+            Item._media_fields.remove("customtag")
+
     def _mediafile_fixture(self, name, extension="mp3"):
         name = f"{name}.{extension}"
         src = _common.RSRC / name
